@@ -24,6 +24,7 @@ pub enum Multiplexer {
     Kitty,
     Herdr,
     Rex,
+    Tern,
 }
 
 impl Multiplexer {
@@ -52,6 +53,10 @@ impl Multiplexer {
             return Some(Self::Rex);
         }
 
+        if env::var("TERM_PROGRAM").is_ok_and(|x| x == "tern") && env::var("TERN_PANE").is_ok() {
+            return Some(Self::Tern);
+        }
+
         None
     }
 
@@ -67,6 +72,7 @@ impl Multiplexer {
         match self {
             Multiplexer::Herdr => return spawn_herdr(&bin, ctx),
             Multiplexer::Rex => return spawn_rex(&bin, ctx),
+            Multiplexer::Tern => return spawn_tern(&bin, ctx),
             Multiplexer::Tmux => {
                 command = Command::new("tmux");
                 command.args(["split-window", "-d", "-l", PANE_HEIGHT]);
@@ -146,6 +152,42 @@ fn spawn_herdr(bin: &str, ctx: &DaemonContext) -> io::Result<()> {
         .args(["pane", "run", &pane_id, &watch_cmd])
         .spawn()
         .map(|_| ())
+}
+
+/// Tern needs two steps: split the shell's block, then float the split as a
+/// picture in picture over it, in the top right corner clear of the prompt.
+fn spawn_tern(bin: &str, ctx: &DaemonContext) -> io::Result<()> {
+    let pane = env::var("TERN_PANE").map_err(|e| Error::other(e.to_string()))?;
+    let output = Command::new("tern")
+        .args([
+            "split",
+            &pane,
+            "down",
+            "--",
+            bin,
+            "watch",
+            &ctx.temp_stderr.to_string_lossy(),
+            &ctx.socket_path.to_string_lossy(),
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Err(Error::other(format!(
+            "tern split failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+
+    let block = String::from_utf8_lossy(&output.stdout);
+    let output = Command::new("tern")
+        .args(["pip", block.trim(), "--over", &pane, "--corner", "tr"])
+        .output()?;
+    if !output.status.success() {
+        return Err(Error::other(format!(
+            "tern pip failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(())
 }
 
 /// Rex needs two steps too: split below the shell's block, then size the split.
